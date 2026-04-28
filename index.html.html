@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Tank Stars Clone - Destructible Terrain</title>
+    <style>
+        body { background: #121212; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: white; user-select: none; }
+        #gameContainer { position: relative; border-radius: 12px; overflow: hidden; box-shadow: 0 0 50px rgba(0,0,0,0.8); }
+        canvas { background: linear-gradient(to bottom, #1a2a6c, #b21f1f, #fdbb2d); cursor: crosshair; }
+        #ui { position: absolute; top: 20px; width: 100%; display: flex; justify-content: space-around; pointer-events: none; }
+        .p-info { background: rgba(0,0,0,0.6); padding: 10px 20px; border-radius: 15px; border: 1px solid rgba(255,255,255,0.2); text-align: center; width: 150px; }
+        .hp-bg { width: 100%; height: 8px; background: #333; border-radius: 4px; margin-top: 8px; overflow: hidden; }
+        .hp-bar { height: 100%; width: 100%; transition: 0.3s; }
+        #p1-bar { background: #4caf50; box-shadow: 0 0 10px #4caf50; }
+        #p2-bar { background: #f44336; box-shadow: 0 0 10px #f44336; }
+        #turn-msg { position: absolute; top: 100px; width: 100%; text-align: center; font-size: 32px; font-weight: bold; text-shadow: 2px 2px #000; opacity: 0; transition: 0.5s; }
+    </style>
+</head>
+<body>
+
+    <div id="gameContainer">
+        <div id="ui">
+            <div class="p-info">
+                <span>PLAYER 1</span>
+                <div class="hp-bg"><div id="p1-bar" class="hp-bar"></div></div>
+            </div>
+            <div class="p-info">
+                <span>PLAYER 2</span>
+                <div class="hp-bg"><div id="p2-bar" class="hp-bar"></div></div>
+            </div>
+        </div>
+        <div id="turn-msg">YOUR TURN</div>
+        <canvas id="game"></canvas>
+    </div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const WIDTH = 1000;
+const HEIGHT = 550;
+const GRAVITY = 0.2;
+canvas.width = WIDTH;
+canvas.height = HEIGHT;
+
+let terrain = [];
+let particles = [];
+let bullet = null;
+let currentPlayer = 1;
+let isAiming = false;
+let angle = 0, power = 0;
+let fuel = 100;
+
+// Инициализация земли
+function initTerrain() {
+    let base = HEIGHT - 150;
+    for (let x = 0; x < WIDTH; x++) {
+        terrain[x] = base + Math.sin(x * 0.01) * 30 + Math.cos(x * 0.005) * 50;
+    }
+}
+
+class Tank {
+    constructor(x, color, id) {
+        this.id = id;
+        this.x = x;
+        this.y = 0;
+        this.hp = 100;
+        this.color = color;
+        this.width = 34;
+        this.height = 16;
+    }
+
+    update() {
+        this.y = terrain[Math.floor(this.x)];
+        // Проверка падения (если под танком пусто)
+        if (!this.y) this.y = HEIGHT;
+    }
+
+    draw() {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        
+        // Наклон танка по ландшафту
+        let nextX = Math.min(WIDTH-1, this.x + 5);
+        let prevX = Math.max(0, this.x - 5);
+        let angleDeg = Math.atan2(terrain[Math.floor(nextX)] - terrain[Math.floor(prevX)], 10);
+        ctx.rotate(angleDeg);
+
+        // Гусеницы
+        ctx.fillStyle = '#222';
+        ctx.fillRect(-this.width/2 - 2, -5, this.width + 4, 8);
+        
+        // Корпус
+        ctx.fillStyle = this.color;
+        ctx.fillRect(-this.width/2, -this.height, this.width, this.height);
+        
+        // Башня
+        ctx.beginPath();
+        ctx.arc(0, -this.height, 10, Math.PI, 0);
+        ctx.fill();
+
+        // Пушка (смотрит на прицел)
+        if (currentPlayer === this.id && isAiming) {
+            ctx.rotate(angle - angleDeg); // Корректировка угла пушки
+            ctx.fillStyle = '#444';
+            ctx.fillRect(0, -2, 25, 4);
+        }
+        
+        ctx.restore();
+    }
+}
+
+const p1 = new Tank(150, '#4caf50', 1);
+const p2 = new Tank(850, '#f44336', 2);
+
+function createExplosion(x, y) {
+    for (let i = 0; i < 30; i++) {
+        particles.push({
+            x, y,
+            vx: (Math.random() - 0.5) * 10,
+            vy: (Math.random() - 0.5) * 10,
+            life: 1,
+            color: Math.random() > 0.5 ? '#ff5722' : '#ffeb3b'
+        });
+    }
+    
+    // РАЗРУШЕНИЕ ЗЕМЛИ
+    let radius = 40;
+    for (let i = Math.floor(x - radius); i < Math.ceil(x + radius); i++) {
+        if (i >= 0 && i < WIDTH) {
+            let dist = Math.abs(i - x);
+            let depth = Math.sqrt(Math.max(0, radius * radius - dist * dist));
+            terrain[i] += depth * 0.8; // Углубляем землю
+        }
+    }
+}
+
+function update() {
+    if (bullet) {
+        bullet.x += bullet.vx;
+        bullet.y += bullet.vy;
+        bullet.vy += GRAVITY;
+
+        // Попадание в землю
+        if (bullet.x < 0 || bullet.x >= WIDTH || bullet.y >= terrain[Math.floor(bullet.x)]) {
+            createExplosion(bullet.x, bullet.y);
+            bullet = null;
+            switchTurn();
+        } 
+        // Попадание в противника
+        else {
+            let enemy = (currentPlayer === 1) ? p2 : p1;
+            if (Math.hypot(bullet.x - enemy.x, bullet.y - enemy.y + 10) < 25) {
+                enemy.hp -= 35;
+                document.getElementById(enemy.id === 1 ? 'p1-bar' : 'p2-bar').style.width = enemy.hp + '%';
+                createExplosion(bullet.x, bullet.y);
+                bullet = null;
+                if (enemy.hp <= 0) { alert(`PLAYER ${currentPlayer} WINS!`); location.reload(); }
+                switchTurn();
+            }
+        }
+    }
+
+    particles.forEach((p, i) => {
+        p.x += p.vx; p.y += p.vy; p.life -= 0.02;
+        if (p.life <= 0) particles.splice(i, 1);
+    });
+
+    p1.update();
+    p2.update();
+}
+
+function switchTurn() {
+    currentPlayer = (currentPlayer === 1) ? 2 : 1;
+    fuel = 100;
+    const msg = document.getElementById('turn-msg');
+    msg.style.opacity = 1;
+    msg.innerText = `PLAYER ${currentPlayer} TURN`;
+    setTimeout(() => msg.style.opacity = 0, 1500);
+}
+
+function draw() {
+    ctx.clearRect(0, 0, WIDTH, HEIGHT);
+
+    // Отрисовка земли
+    ctx.fillStyle = '#3d2b1f'; // Цвет под землей
+    ctx.beginPath();
+    ctx.moveTo(0, HEIGHT);
+    for (let x = 0; x < WIDTH; x++) ctx.lineTo(x, terrain[x]);
+    ctx.lineTo(WIDTH, HEIGHT);
+    ctx.fill();
+    
+    // Трава
+    ctx.strokeStyle = '#2d5a27';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    p1.draw();
+    p2.draw();
+
+    // Прицел
+    if (isAiming) {
+        let active = (currentPlayer === 1) ? p1 : p2;
+        ctx.beginPath();
+        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${power/100})`;
+        let sx = active.x, sy = active.y - 15;
+        ctx.moveTo(sx, sy);
+        for (let i = 0; i < 40; i++) {
+            sx += Math.cos(angle) * (power/5);
+            sy += Math.sin(angle) * (power/5) + (i * GRAVITY * 0.5);
+            ctx.lineTo(sx, sy);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
+
+    // Снаряд
+    if (bullet) {
+        ctx.fillStyle = 'white';
+        ctx.beginPath(); ctx.arc(bullet.x, bullet.y, 4, 0, 7); ctx.fill();
+    }
+
+    // Частицы
+    particles.forEach(p => {
+        ctx.globalAlpha = p.life;
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x, p.y, 3, 3);
+    });
+    ctx.globalAlpha = 1;
+
+    update();
+    requestAnimationFrame(draw);
+}
+
+// Управление
+window.onkeydown = e => {
+    if (bullet) return;
+    let active = (currentPlayer === 1) ? p1 : p2;
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') active.x = Math.max(20, active.x - 2);
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') active.x = Math.min(WIDTH-20, active.x + 2);
+};
+
+canvas.onmousedown = e => {
+    if (bullet) return;
+    isAiming = true;
+};
+
+canvas.onmousemove = e => {
+    if (isAiming) {
+        let active = (currentPlayer === 1) ? p1 : p2;
+        let rect = canvas.getBoundingClientRect();
+        let mx = e.clientX - rect.left;
+        let my = e.clientY - rect.top;
+        angle = Math.atan2(my - (active.y - 15), mx - active.x);
+        power = Math.min(100, Math.hypot(mx - active.x, my - active.y) * 0.8);
+    }
+};
+
+canvas.onmouseup = () => {
+    if (isAiming) {
+        let active = (currentPlayer === 1) ? p1 : p2;
+        bullet = {
+            x: active.x, y: active.y - 15,
+            vx: Math.cos(angle) * (power/5),
+            vy: Math.sin(angle) * (power/5),
+            damage: 35
+        };
+        isAiming = false;
+    }
+};
+
+initTerrain();
+draw();
+</script>
+</body>
+</html>
